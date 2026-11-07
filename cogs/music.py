@@ -3,8 +3,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 import wavelink
-from wavelink import TrackEventPayload
-from wavelink.ext import spotify
+from wavelink import TrackStartEventPayload, TrackEndEventPayload
 import settings
 from urllib.parse import urlparse, parse_qs, urlunparse
 from discord.ui import Button, View
@@ -34,13 +33,19 @@ class Music(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    async def setup(self):
-        sp = spotify.SpotifyClient(client_id=settings.SPOTIFY_CLIENT, client_secret=settings.SPOTIFY_PASSWORD)
-        node: wavelink.Node = wavelink.Node(
-            uri=settings.LAVALINK_URL,
-            password="changeme",
-        )
-        await wavelink.NodePool.connect(client=self.bot, nodes=[node], spotify=sp)
+    # async def setup(self):
+    #     print(f"{settings.LAVALINK_URL}")
+    #     node: wavelink.Node = wavelink.Node(
+    #         uri=settings.LAVALINK_URL,
+    #         password="changeme",
+    #     )
+    #     await wavelink.Pool.connect(client=self.bot, nodes=[node])
+
+    async def setup_hook(self) -> None:
+        nodes = [wavelink.Node(uri="http://localhost:2333", password="changeme")]
+
+        # cache_capacity is EXPERIMENTAL. Turn it off by passing None
+        await wavelink.Pool.connect(nodes=nodes, client=self.bot)
 
     # region Events
     @commands.Cog.listener()
@@ -49,7 +54,7 @@ class Music(commands.Cog):
         self.logger.info(f"{node} is ready")
 
     @commands.Cog.listener()
-    async def on_wavelink_track_start(self, payload: TrackEventPayload):
+    async def on_wavelink_track_start(self, payload: TrackStartEventPayload):
         skip_button = SkipButton(self)
         pause_resume_button = Pause_Resume_Button(self)
         stop_botton = Stop_Button(self)
@@ -62,7 +67,7 @@ class Music(commands.Cog):
         await self.music_channel.send(content=f"{payload.track.title} started playing", view=view)
 
     @commands.Cog.listener()
-    async def on_wavelink_track_end(self, payload: TrackEventPayload):
+    async def on_wavelink_track_end(self, payload: TrackEndEventPayload):
         if self.vc is not None:
             # await self.music_channel.send(f"{payload.track.title} finished: {payload.reason}
             self.logger.info(f"{payload.track.title} finished: {payload.reason}")
@@ -76,12 +81,12 @@ class Music(commands.Cog):
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx, error):
-        if error is wavelink.NoTracksError:
-            await ctx.send("No Track Found!")
-            self.logger.error(f"No Track Found!")
-        else:
-            self.logger.error(error)
-            raise Exception(error)
+        # if error is wavelink.NoTracksError:
+        #     await ctx.send("No Track Found!")
+        #     self.logger.error(f"No Track Found!")
+        # else:
+        self.logger.error(error)
+        raise Exception(error)
 
     # endregion
 
@@ -98,27 +103,35 @@ class Music(commands.Cog):
                 if self.vc is None:
                     self.vc = await voice_channel.connect(cls=wavelink.Player)
 
-        decoded = spotify.decode_url(search[0])
+        tracks: wavelink.Search = await wavelink.Playable.search(" ".join(search))
+        self.logger.info(tracks[0])
+        await self.vc.play(tracks[0])
+        
 
-        if decoded is not None:
-            await self.play_spotify_track(search[0], decoded)
-        elif search.__len__() == 1 and search[0].__contains__("https://youtube.com") or search[0].__contains__(
-                "https://www.youtube.com") and search[0].__contains__("list"):
-            search_string = search[0]
-            if search_string.__contains__("watch"):
-                search_string = await parse_playlist_url(search_string)
+        # if decoded is not None:
+        #     await self.play_spotify_track(search[0], decoded)
+        # elif search.__len__() == 1 and search[0].__contains__("https://youtube.com") or search[0].__contains__(
+        #         "https://www.youtube.com") and search[0].__contains__("list"):
+        #     search_string = search[0]
+        #     if search_string.__contains__("watch"):
+        #         search_string = await parse_playlist_url(search_string)
 
-            playlist: wavelink.YouTubePlaylist = await wavelink.YouTubePlaylist.search(search_string)
-            await self.play_playlist(playlist)
+        #     playlist: wavelink.YouTubePlaylist = await wavelink.YouTubePlaylist.search(search_string)
+        #     await self.play_playlist(playlist)
 
-        else:
-            try:
-                chosen_track = await wavelink.YouTubeTrack.search(" ".join(search), return_first=True)
-                await self.play_or_queue_new_track(chosen_track)
-            except wavelink.NoTracksError as ex:
-                print(ex)
-                await self.music_channel.send("No Track found!")
-                await self.disconnect_from_voice_channel()
+        # else:
+        # try:
+        #     tracks: wavelink.Search = await wavelink.Playable.search(" ".join(search))
+        #     if not tracks:
+        #         await self.music_channel.send("No Track found!")
+        #         await self.disconnect_from_voice_channel()
+        #         return
+            
+        #     await self.play_or_queue_new_track(tracks[0])
+        # except Exception as ex:
+        #     print(ex)
+        #     await self.music_channel.send(ex)
+        #     await self.disconnect_from_voice_channel()
 
     @commands.command(
         aliases=['s']
@@ -170,7 +183,7 @@ class Music(commands.Cog):
         self.current_track = playlist.tracks[0]
         await self.play_current_track()
 
-    async def play_or_queue_new_track(self, track):
+    async def play_or_queue_new_track(self, track: wavelink.Playable):
         if track:
             if self.current_track is None:
                 self.current_track = track
@@ -214,28 +227,13 @@ class Music(commands.Cog):
             self.vc = None
             self.music_channel = None
 
-    async def play_spotify_track(self, url, decoded):
-        if decoded['type'] == spotify.SpotifySearchType.track:
-            try:
-                track = await spotify.SpotifyTrack.search(query=url, return_first=True)
-                await self.play_or_queue_new_track(track)
-            except Exception as e:
-                print(e)
-
-        elif decoded['type'] == spotify.SpotifySearchType.album:
-            tracks = await spotify.SpotifyTrack.search(query=url)
-            await self.play_playlist(tracks)
-        elif decoded['type'] == spotify.SpotifySearchType.playlist:
-            tracks = spotify.SpotifyTrack.iterator(query=url)
-            await self.play_playlist(tracks)
-
     # endregion
 
 
 async def setup(bot):
     music_bot = Music(bot)
     await bot.add_cog(music_bot)
-    await music_bot.setup()
+    await music_bot.setup_hook()
 
 
 class SkipButton(Button):

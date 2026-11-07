@@ -2,7 +2,7 @@ version: "3.3"
 
 services:
   lavalink:
-    image: "fredboat/lavalink:v3-update-lp-alpine"
+    image: "fredboat/lavalink"
     volumes:
       - ./lavalink/application.yml:/opt/Lavalink/application.yml
     ports:
