@@ -1,282 +1,162 @@
-from typing import Any
+from __future__ import annotations
+
+from typing import Optional
 
 import discord
 from discord.ext import commands
 import wavelink
-from wavelink import TrackStartEventPayload, TrackEndEventPayload
+
 import settings
-from urllib.parse import urlparse, parse_qs, urlunparse
-from discord.ui import Button, View
-
-
-# import requests
-
-
-async def parse_playlist_url(search_string):
-    parsed_url = urlparse(search_string)
-    query_params = parse_qs(parsed_url.query)
-    query_params.pop('v', None)
-    new_query_string = '&'.join([f"{k}={v[0]}" for k, v in query_params.items()])
-    new_parsed_url = parsed_url._replace(query=new_query_string, path='/playlist')
-    new_url = urlunparse(new_parsed_url)
-    return new_url
 
 
 class Music(commands.Cog):
-    vc: wavelink.Player | None = None
-    current_track = None
-    music_channel = None
-    has_been_skipped = False
-    base_musixmatch_url = "https://api.musixmatch.com/ws/1.1/"
-    logger = settings.logging.getLogger("bot")
-
-    def __init__(self, bot):
+    def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-
-    # async def setup(self):
-    #     print(f"{settings.LAVALINK_URL}")
-    #     node: wavelink.Node = wavelink.Node(
-    #         uri=settings.LAVALINK_URL,
-    #         password="changeme",
-    #     )
-    #     await wavelink.Pool.connect(client=self.bot, nodes=[node])
-
-    async def setup_hook(self) -> None:
-        nodes = [wavelink.Node(uri="http://localhost:2333", password="changeme")]
-
-        # cache_capacity is EXPERIMENTAL. Turn it off by passing None
-        await wavelink.Pool.connect(nodes=nodes, client=self.bot)
-
-    # region Events
-    @commands.Cog.listener()
-    async def on_wavelink_node_ready(self, node: wavelink.Node):
-        print(f"{node} is ready")
-        self.logger.info(f"{node} is ready")
+        self.logger = settings.logging.getLogger("bot")
+        self.text_channels: dict[int, int] = {}
 
     @commands.Cog.listener()
-    async def on_wavelink_track_start(self, payload: TrackStartEventPayload):
-        skip_button = SkipButton(self)
-        pause_resume_button = Pause_Resume_Button(self)
-        stop_botton = Stop_Button(self)
-
-        view = View()
-        view.add_item(pause_resume_button)
-        view.add_item(skip_button)
-        view.add_item(stop_botton)
-        self.logger.info(f"{payload.track.title} started playing")
-        await self.music_channel.send(content=f"{payload.track.title} started playing", view=view)
+    async def on_wavelink_node_ready(self, payload: object) -> None:
+        self.logger.info("Lavalink node is ready: %s", payload)
 
     @commands.Cog.listener()
-    async def on_wavelink_track_end(self, payload: TrackEndEventPayload):
-        if self.vc is not None:
-            # await self.music_channel.send(f"{payload.track.title} finished: {payload.reason}
-            self.logger.info(f"{payload.track.title} finished: {payload.reason}")
-            if self.has_been_skipped is True:
-                self.has_been_skipped = False
-            elif self.vc.queue.is_empty:
-                self.current_track = None
-                await self.disconnect_from_voice_channel()
-            else:
-                await self.skip_current_song()
+    async def on_wavelink_track_start(self, payload: object) -> None:
+        player = getattr(payload, "player", None)
+        track = getattr(payload, "track", None)
+
+        if not isinstance(player, wavelink.Player) or track is None:
+            return
+
+        channel_id = self.text_channels.get(player.guild.id)
+        if channel_id is None:
+            return
+
+        channel = player.guild.get_channel(channel_id)
+        if isinstance(channel, discord.TextChannel):
+            await channel.send(f"Now playing: **{track.title}** by **{track.author}**")
 
     @commands.Cog.listener()
-    async def on_command_error(self, ctx, error):
-        # if error is wavelink.NoTracksError:
-        #     await ctx.send("No Track Found!")
-        #     self.logger.error(f"No Track Found!")
-        # else:
-        self.logger.error(error)
-        raise Exception(error)
+    async def on_wavelink_track_end(self, payload: object) -> None:
+        player = getattr(payload, "player", None)
+        if not isinstance(player, wavelink.Player):
+            return
 
-    # endregion
+        if player.queue.is_empty:
+            self.text_channels.pop(player.guild.id, None)
+            await player.disconnect()
+            return
 
-    # region Commands
-    @commands.command(
-        aliases=['p']
-    )
-    async def play(self, ctx, *search: str):
-        if self.vc is None:
-            voice_channel = ctx.message.author.voice.channel
-            text_channel = ctx.message.channel
-            if voice_channel and text_channel:
-                self.music_channel = text_channel
-                if self.vc is None:
-                    self.vc = await voice_channel.connect(cls=wavelink.Player)
+        next_track = player.queue.get()
+        await player.play(next_track)
 
-        tracks: wavelink.Search = await wavelink.Playable.search(" ".join(search))
-        self.logger.info(tracks[0])
-        await self.vc.play(tracks[0])
-        
+    async def _ensure_player(self, ctx: commands.Context) -> Optional[wavelink.Player]:
+        if not ctx.author.voice or not ctx.author.voice.channel:
+            await ctx.send("You must be in a voice channel.")
+            return None
 
-        # if decoded is not None:
-        #     await self.play_spotify_track(search[0], decoded)
-        # elif search.__len__() == 1 and search[0].__contains__("https://youtube.com") or search[0].__contains__(
-        #         "https://www.youtube.com") and search[0].__contains__("list"):
-        #     search_string = search[0]
-        #     if search_string.__contains__("watch"):
-        #         search_string = await parse_playlist_url(search_string)
+        player = ctx.voice_client
+        if player is None:
+            player = await ctx.author.voice.channel.connect(cls=wavelink.Player)
+        elif not isinstance(player, wavelink.Player):
+            await ctx.send("Current voice connection is not a Lavalink player.")
+            return None
+        elif player.channel != ctx.author.voice.channel:
+            await ctx.send("Join my voice channel first.")
+            return None
 
-        #     playlist: wavelink.YouTubePlaylist = await wavelink.YouTubePlaylist.search(search_string)
-        #     await self.play_playlist(playlist)
+        if not isinstance(ctx.channel, discord.TextChannel):
+            await ctx.send("Music commands can only be used in text channels.")
+            return None
 
-        # else:
-        # try:
-        #     tracks: wavelink.Search = await wavelink.Playable.search(" ".join(search))
-        #     if not tracks:
-        #         await self.music_channel.send("No Track found!")
-        #         await self.disconnect_from_voice_channel()
-        #         return
-            
-        #     await self.play_or_queue_new_track(tracks[0])
-        # except Exception as ex:
-        #     print(ex)
-        #     await self.music_channel.send(ex)
-        #     await self.disconnect_from_voice_channel()
+        self.text_channels[player.guild.id] = ctx.channel.id
+        return player
 
-    @commands.command(
-        aliases=['s']
-    )
-    async def skip(self, ctx):
-        self.has_been_skipped = True
-        await self.skip_current_song()
+    @commands.command(aliases=["p"])
+    async def play(self, ctx: commands.Context, *, query: str) -> None:
+        player = await self._ensure_player(ctx)
+        if player is None:
+            return
+
+        result = await wavelink.Playable.search(query)
+        if not result:
+            await ctx.send("No track found.")
+            return
+
+        if isinstance(result, wavelink.Playlist):
+            for track in result.tracks:
+                await player.queue.put_wait(track)
+
+            if not player.playing:
+                first_track = player.queue.get()
+                await player.play(first_track)
+
+            await ctx.send(
+                f"Added playlist **{result.name}** with **{len(result.tracks)}** tracks to queue."
+            )
+            return
+
+        track = result[0]
+        if player.playing or player.paused:
+            await player.queue.put_wait(track)
+            await ctx.send(f"Queued: **{track.title}** by **{track.author}**")
+            return
+
+        await player.play(track)
+        await ctx.send(f"Playing: **{track.title}** by **{track.author}**")
+
+    @commands.command(aliases=["s"])
+    async def skip(self, ctx: commands.Context) -> None:
+        player = ctx.voice_client
+        if not isinstance(player, wavelink.Player):
+            await ctx.send("No active player.")
+            return
+
+        await player.skip()
+        await ctx.send("Skipped current track.")
 
     @commands.command()
-    async def pause(self, ctx):
-        await self.vc.pause()
+    async def pause(self, ctx: commands.Context) -> None:
+        player = ctx.voice_client
+        if not isinstance(player, wavelink.Player):
+            await ctx.send("No active player.")
+            return
+
+        await player.pause(True)
+        await ctx.send("Paused playback.")
 
     @commands.command()
-    async def resume(self, ctx):
-        await self.vc.resume()
+    async def resume(self, ctx: commands.Context) -> None:
+        player = ctx.voice_client
+        if not isinstance(player, wavelink.Player):
+            await ctx.send("No active player.")
+            return
+
+        await player.pause(False)
+        await ctx.send("Resumed playback.")
 
     @commands.command()
-    async def stop(self, ctx):
-        await self.disconnect_from_voice_channel()
+    async def stop(self, ctx: commands.Context) -> None:
+        player = ctx.voice_client
+        if not isinstance(player, wavelink.Player):
+            await ctx.send("No active player.")
+            return
 
-    @commands.command(
-        aliases=['dc']
-    )
-    async def disconnect(self, ctx):
-        await self.disconnect_from_voice_channel()
+        player.queue.clear()
+        await player.stop()
+        await ctx.send("Stopped playback and cleared queue.")
 
-    # @commands.command(
-    #     aliases=['l']
-    # )
-    # async def lyrik(self, ctx, title, artist):
-    #   url = f"{base_musixmatch_url}matcher.lyrics.get?q_track={title}&q_artist={artist}&apikey{settings.MUSIXMATCH_API_KEY}"
-    #   response = requests.get(url)
+    @commands.command(aliases=["dc"])
+    async def disconnect(self, ctx: commands.Context) -> None:
+        player = ctx.voice_client
+        if not isinstance(player, wavelink.Player):
+            await ctx.send("No active player.")
+            return
 
-    # Überprüfe, ob die Anfrage erfolgreich war (Statuscode 200)
-    #    if response.status_code == 200:
-    #       print('GET-Anfrage war erfolgreich!')
-    #       print('Antwortinhalt:')
-    #        print(response.text)
-    #    else:
-    #       print(f'Fehler: Statuscode {response.status_code}')
-
-    # endregion
-
-    # region Methods
-    async def play_playlist(self, playlist):
-
-        for track in playlist.tracks[1:]:
-            self.vc.queue.put(track)
-        self.current_track = playlist.tracks[0]
-        await self.play_current_track()
-
-    async def play_or_queue_new_track(self, track: wavelink.Playable):
-        if track:
-            if self.current_track is None:
-                self.current_track = track
-                await self.play_current_track()
-            else:
-                queuing_time = self.current_track.length - self.vc.position
-                for t in self.vc.queue:
-                    queuing_time = queuing_time + t.length
-
-                queuing_time = queuing_time / 1000
-                queuing_time_min = int(queuing_time // 60)
-                queuing_time_sec = int(queuing_time % 60)
-                self.vc.queue.put(track)
-
-                embed = discord.Embed(
-                    title="Add Song to Queue"
-                )
-                embed.add_field(name="Interpreter", value=track.author, inline=False)
-                embed.add_field(name="Title", value=track.title, inline=False)
-                embed.add_field(name="Index in Queue", value=f"{self.vc.queue.count}", inline=False)
-                embed.add_field(name="Time Until Played", value=f"{queuing_time_min} min {queuing_time_sec} sec",
-                                inline=False)
-                await self.music_channel.send(embed=embed)
-
-    async def play_current_track(self):
-        if self.current_track and self.vc:
-            await self.vc.play(self.current_track)
-
-    async def skip_current_song(self):
-        if not self.vc.queue.is_empty:
-            self.current_track = self.vc.queue.get()
-            await self.play_current_track()
-        else:
-            await self.music_channel.send("No track remaining in the queue!")
-
-    async def disconnect_from_voice_channel(self):
-        if self.vc:
-            await self.vc.disconnect()
-            self.current_track = None
-            self.vc.queue.clear()
-            self.vc = None
-            self.music_channel = None
-
-    # endregion
+        self.text_channels.pop(player.guild.id, None)
+        player.queue.clear()
+        await player.disconnect()
+        await ctx.send("Disconnected from voice channel.")
 
 
-async def setup(bot):
-    music_bot = Music(bot)
-    await bot.add_cog(music_bot)
-    await music_bot.setup_hook()
-
-
-class SkipButton(Button):
-    bot: Music = None
-
-    def __init__(self, bot: Music):
-        self.bot = bot
-        super().__init__(emoji="⏭️")
-
-    async def callback(self, interaction):
-        self.bot.has_been_skipped = True
-        await self.bot.skip_current_song()
-        await interaction.response.send_message("Track Skipped!", silent=True, delete_after=0.0001)
-
-
-class Pause_Resume_Button(Button):
-    bot: Music = None
-
-    def __init__(self, bot: Music):
-        self.bot = bot
-        super().__init__(emoji="⏯️")
-
-    response = ''
-
-    async def callback(self, interaction):
-        if self.bot.vc.is_paused():
-            response = 'Resume!'
-            await self.bot.vc.resume()
-        else:
-            response = 'Pause!'
-            await self.bot.vc.pause()
-
-        await interaction.response.send_message(response, silent=True)
-
-
-class Stop_Button(Button):
-    bot: Music = None
-
-    def __init__(self, bot: Music):
-        self.bot = bot
-        super().__init__(emoji="⏹️")
-
-    async def callback(self, interaction):
-        await self.bot.disconnect_from_voice_channel()
-
-        await interaction.response.send_message('Player Stopped!', silent=True)
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Music(bot))

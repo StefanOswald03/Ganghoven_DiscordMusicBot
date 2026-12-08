@@ -7,8 +7,19 @@ import os
 dotenv_path = os.getenv("DOTENV_PATH", ".env")
 load_dotenv(dotenv_path)
 
+
+def _normalize_lavalink_uri(raw_uri: str | None) -> str:
+    if not raw_uri:
+        return "http://localhost:2333"
+
+    if raw_uri.startswith(("http://", "https://")):
+        return raw_uri
+
+    return f"http://{raw_uri}"
+
 DISCORD_API_SECRET = os.getenv("DISCORD_API_TOKEN")
-LAVALINK_URL = os.getenv("LAVALINK_URL")
+LAVALINK_URI = _normalize_lavalink_uri(os.getenv("LAVALINK_URL"))
+LAVALINK_PASSWORD = os.getenv("LAVALINK_PASSWORD", "changeme")
 MUSIXMATCH_API_KEY = os.getenv("MUSIXMATCH_API_KEY")
 
 
